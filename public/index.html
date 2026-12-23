@@ -1,0 +1,73 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SnapKeep admin</title>
+<style>
+body{font:15px system-ui;max-width:780px;margin:32px auto;padding:0 16px;background:#eef3f1;color:#14302a}
+input,button,select{font:inherit;padding:7px 10px;border:1px solid #14302a;border-radius:4px;background:#fff;color:#14302a}
+button{cursor:pointer}.main{background:#14302a;color:#fff}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.row{background:#fff;border-left:6px solid #1f9d74;padding:12px;margin:10px 0}.row.off{border-color:#c2452d}.row.used{border-color:#2f6db5}
+code{font-size:16px;overflow-wrap:anywhere}#msg{color:#a3341f}#reply{white-space:pre-wrap}
+</style>
+<h1>SnapKeep licenses</h1>
+<form id="login" class="bar"><input id="pw" type="password" placeholder="Admin password" required><button class="main">Sign in</button></form>
+<p id="msg" role="alert"></p>
+<section id="panel" hidden>
+  <p id="stats"></p>
+  <form id="create" class="bar"><input id="name" placeholder="Customer name"><label>Expires <input id="expires" type="date"></label><input id="count" type="number" min="1" max="50" value="1" aria-label="How many" style="width:70px"><button class="main">Create keys</button></form>
+  <form id="ai" class="bar"><input id="prompt" placeholder="Ask AI: make 5 keys that expire next month" style="flex:1" required><button>Ask AI</button></form>
+  <p id="reply"></p><div id="plan"></div>
+  <div class="bar"><input id="search" placeholder="Search name or key"><select id="filter" aria-label="Filter"><option value="">All</option><option>Unused</option><option>In use</option><option>Turned off</option><option>Expired</option></select><button id="export">Download CSV</button><button id="out">Sign out</button></div>
+  <div id="list"></div>
+</section>
+<script>
+const $=(id)=>document.getElementById(id);let password="",keys=[];
+const el=(tag,text="",cls="")=>Object.assign(document.createElement(tag),{textContent:text,className:cls});
+const status=(k)=>!k.active?"Turned off":k.expires&&Date.now()>Date.parse(k.expires+"T23:59:59Z")?"Expired":k.device?"In use":"Unused";
+async function api(data){
+  $("msg").textContent="";
+  try{
+    const r=await fetch("/api",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...data,password})});
+    const d=await r.json();if(!r.ok)throw new Error(d.error);
+    if(d.keys){keys=d.keys;$("login").hidden=true;$("panel").hidden=false;render()}
+    return d;
+  }catch(e){$("msg").textContent=e.message}
+}
+function render(){
+  const count=(s)=>keys.filter(k=>status(k)===s).length;
+  $("stats").textContent=`${keys.length} keys: ${count("In use")} in use, ${count("Unused")} unused, ${count("Turned off")} turned off, ${count("Expired")} expired`;
+  const q=$("search").value.toLowerCase(),f=$("filter").value;
+  $("list").replaceChildren(...keys.filter(k=>(!f||status(k)===f)&&(k.key+" "+(k.name||"")).toLowerCase().includes(q)).map(k=>{
+    const s=status(k),row=el("div","","row"+(s==="In use"?" used":s==="Unused"?"":" off"));
+    const name=el("input"),exp=el("input"),bar=el("div","","bar");
+    name.value=k.name||"";name.placeholder="Customer name";exp.type="date";exp.value=k.expires||"";
+    const btn=(t,f)=>{const b=el("button",t);b.onclick=f;bar.append(b);return b};
+    bar.append(name,exp);
+    btn("Save",()=>api({action:"update",key:k.key,name:name.value,expires:exp.value}));
+    btn("Copy key",()=>navigator.clipboard.writeText(k.key));
+    btn(k.active?"Turn off":"Turn on",()=>api({action:"setActive",key:k.key,active:!k.active}));
+    if(k.device)btn("Reset device",()=>api({action:"reset",key:k.key}));
+    const del=btn("Delete",()=>{if(del.dataset.sure)api({action:"delete",key:k.key});else{del.dataset.sure=1;del.textContent="Click again to delete"}});
+    row.append(el("code",k.key),el("div",`${s}, created ${new Date(k.created).toLocaleDateString()}`),bar);
+    return row;
+  }));
+}
+const describe=(a)=>a.action==="create"?`Create ${a.count||1} key(s) ${a.name||""} ${a.expires?"expiring "+a.expires:""}`:
+  `${a.action==="setActive"?(a.active?"Turn on":"Turn off"):a.action==="reset"?"Reset device of":a.action==="delete"?"Delete":"Update"} ${a.key}${a.action==="update"?` (name: ${a.name||"none"}, expires: ${a.expires||"never"})`:""}`;
+$("login").onsubmit=(e)=>{e.preventDefault();password=$("pw").value;api({action:"list"})};
+$("create").onsubmit=async(e)=>{e.preventDefault();await api({action:"create",name:$("name").value,expires:$("expires").value,count:$("count").value})};
+$("ai").onsubmit=async(e)=>{
+  e.preventDefault();$("reply").textContent="Thinking…";$("plan").replaceChildren();
+  const d=await api({action:"ai",prompt:$("prompt").value});
+  $("reply").textContent=d?d.reply:"";
+  if(!d?.actions.length)return;
+  const run=el("button","Apply these changes","main");
+  run.onclick=async()=>{run.disabled=true;for(const a of d.actions)if(!await api(a))return;$("plan").replaceChildren();$("reply").textContent="Done."};
+  $("plan").replaceChildren(...d.actions.map(a=>el("div",describe(a))),run);
+};
+$("search").oninput=$("filter").onchange=render;
+$("export").onclick=()=>{
+  const cell=(v)=>`"${String(v??"").replace(/^[=+\-@]/,"'$&").replace(/"/g,'""')}"`;
+  const csv=[["key","name","status","expires"],...keys.map(k=>[k.key,k.name,status(k),k.expires])].map(r=>r.map(cell).join(",")).join("\n");
+  Object.assign(document.createElement("a"),{href:URL.createObjectURL(new Blob([csv],{type:"text/csv"})),download:"licenses.csv"}).click();
+};
+$("out").onclick=()=>location.reload();
+</script>
